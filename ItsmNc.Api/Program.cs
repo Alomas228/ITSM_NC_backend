@@ -34,8 +34,8 @@ builder.Services.AddKeycloakAuthentication(builder.Configuration);
 
 var app = builder.Build();
 
-// Документ OpenAPI доступен только в среде разработки.
-if (app.Environment.IsDevelopment())
+// Swagger включается в Development или явно для демонстрационного стенда.
+if (app.Environment.IsDevelopment() || app.Configuration.GetValue<bool>("Swagger:Enabled"))
 {
     app.MapOpenApi().AllowAnonymous();
     app.UseSwaggerUI(options =>
@@ -55,9 +55,15 @@ if (app.Environment.IsDevelopment())
     });
 }
 
-app.UseHttpsRedirection();
+// Render завершает TLS на внешнем прокси и сам перенаправляет HTTP на HTTPS.
+if (!app.Configuration.GetValue<bool>("RENDER"))
+    app.UseHttpsRedirection();
 app.UseAuthentication();
 app.UseAuthorization();
+// Проверка запуска контейнера без токена и обращения к внешним системам.
+app.MapGet("/health", () => Results.Ok(new { status = "ok" }))
+    .AllowAnonymous()
+    .ExcludeFromDescription();
 app.MapControllers();
 app.Run();
 

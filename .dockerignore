@@ -1,0 +1,18 @@
+# Передаём в Docker только исходники API и файлы сборки.
+*
+!Dockerfile
+!.dockerignore
+!ItsmNc.Api/
+!ItsmNc.Api/**
+ItsmNc.Api/**/bin/
+ItsmNc.Api/**/obj/
+ItsmNc.Api/**/*.user
+ItsmNc.Api/**/.lnk
+ItsmNc.Api/**/.env*
+ItsmNc.Api/**/appsettings.Local.json
+ItsmNc.Api/**/secrets.json
+ItsmNc.Api/**/.keys/
+ItsmNc.Api/**/.pgdata/
+ItsmNc.Api/**/*.pfx
+ItsmNc.Api/**/*.pem
+ItsmNc.Api/**/*.key

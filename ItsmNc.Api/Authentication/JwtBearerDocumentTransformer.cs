@@ -42,7 +42,7 @@ public sealed class JwtBearerDocumentTransformer(IOptions<KeycloakOptions> setti
                 }
             }
         };
-        // API защищён общей политикой; документ OpenAPI доступен отдельно в Development.
+        // API защищён общей политикой; доступность OpenAPI определяется настройками стенда.
         foreach (var operation in document.Paths.Values.SelectMany(path => path.Operations?.Values.AsEnumerable() ?? Enumerable.Empty<OpenApiOperation>()))
         {
             operation.Security ??= [];
