@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using ItsmNc.Api.Authentication;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -21,8 +22,11 @@ public sealed class AuthController : ControllerBase
             .Order(StringComparer.Ordinal)
             .ToArray();
 
+        var subject = User.FindFirstValue("sub")!;
+        ApiAccessAudit.RecordProfileAccess(HttpContext, subject);
+
         return new CurrentUserResponse(
-            User.FindFirstValue("sub")!,
+            subject,
             User.FindFirstValue("preferred_username"),
             roles,
             User.FindFirstValue("team_slug"));

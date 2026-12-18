@@ -51,7 +51,9 @@ public static class KeycloakAuthenticationExtensions
                 };
                 options.Events = new JwtBearerEvents
                 {
-                    OnTokenValidated = ValidateAccessToken
+                    OnTokenValidated = ValidateAccessToken,
+                    OnChallenge = ApiAccessAudit.OnChallenge,
+                    OnForbidden = ApiAccessAudit.OnForbidden
                 };
             });
 

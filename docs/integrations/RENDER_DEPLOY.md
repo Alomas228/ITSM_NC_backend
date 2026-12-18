@@ -26,7 +26,7 @@ Docker запускает Production; Swagger включён только явн
 
 ## 3. Проверка
 
-Вместо `https://itsm-nc-backend.onrender.com` используйте фактический адрес из Dashboard.
+18 декабря 2026 года на `https://itsm-nc-backend.onrender.com` подтверждены ответы 200 для `/health` и Swagger, а также 401 без токена для `/api/auth/me`. Новый образ с журналом доступа и исправленными зависимостями проверен локально в Docker. Для публикации этой версии нужен новый деплой.
 
 - `/health`: HTTP 200 и `{"status":"ok"}`.
 - `/swagger/index.html`: интерфейс Swagger.
@@ -35,7 +35,7 @@ Docker запускает Production; Swagger включён только явн
 
 ## 4. Вход через Keycloak
 
-Для Swagger у текущего клиента зарегистрирован localhost. Попросите администратора учебного Keycloak добавить, не удаляя существующие записи, точные значения для вашего фактического домена:
+При проверке 18 декабря у клиента `student-service` были зарегистрированы локальные адреса. Callback Swagger и Web Origin для `https://itsm-nc-backend.onrender.com` в Keycloak отсутствовали. Попросите администратора учебного Keycloak добавить, не удаляя существующие записи, точные значения для вашего фактического домена:
 
 - Valid Redirect URIs: `https://itsm-nc-backend.onrender.com/swagger/oauth2-redirect.html`
 - Web Origins: `https://itsm-nc-backend.onrender.com`
