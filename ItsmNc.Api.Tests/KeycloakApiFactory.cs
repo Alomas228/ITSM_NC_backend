@@ -68,7 +68,7 @@ internal sealed class KeycloakApiFactory : WebApplicationFactory<Program>
         bool noExpiration = false,
         bool unsigned = false,
         bool wrongAlgorithm = false,
-        string[]? tenantIds = null)
+        string[]? tenantIds = null, string subject = "integration-subject")
     {
         var claims = new List<Claim>
         {
@@ -77,7 +77,7 @@ internal sealed class KeycloakApiFactory : WebApplicationFactory<Program>
             new("typ", tokenType),
             new("iat", DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(), ClaimValueTypes.Integer64)
         };
-        if (includeSubject) claims.Add(new("sub", "integration-subject"));
+        if (includeSubject) claims.Add(new("sub", subject));
         foreach (var tenantId in tenantIds ?? [])
             claims.Add(new("itsm_nc_tenant_id", tenantId));
         if (flatRole)

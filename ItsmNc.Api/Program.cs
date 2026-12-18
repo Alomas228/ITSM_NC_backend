@@ -31,6 +31,7 @@ builder.Services.AddIdentityCore<ApplicationUser>()
     .AddEntityFrameworkStores<ApplicationDbContext>();
 
 builder.Services.AddKeycloakAuthentication(builder.Configuration);
+KeycloakAdministrationClient.AddKeycloakAdministration(builder.Services, builder.Configuration);
 
 var app = builder.Build();
 
