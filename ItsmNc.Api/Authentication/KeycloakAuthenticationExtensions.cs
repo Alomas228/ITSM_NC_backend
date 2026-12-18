@@ -21,6 +21,8 @@ public static class KeycloakAuthenticationExtensions
                 && string.IsNullOrEmpty(uri.Query)
                 && string.IsNullOrEmpty(uri.Fragment),
                 "Keycloak:Authority должен быть абсолютным HTTPS-адресом без реквизитов доступа и параметров.")
+            .Validate(options => !options.SaasTenantAdministrationEnabled || options.TenantClaimsEnabled,
+                "Администрирование тенантов SaaS требует включить Keycloak:TenantClaimsEnabled.")
             .ValidateOnStart();
 
         services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer();
@@ -57,6 +59,7 @@ public static class KeycloakAuthenticationExtensions
                 };
             });
 
+        services.AddSingleton<IAuthorizationHandler, TenantMemberAuthorization>();
         services.AddAuthorization(options =>
         {
             // Для доступа нужна хотя бы одна роль именно клиента нашего приложения.
@@ -66,6 +69,8 @@ public static class KeycloakAuthenticationExtensions
                 .Build();
             options.DefaultPolicy = access;
             options.FallbackPolicy = access;
+            options.AddPolicy(TenantMemberRequirement.Policy, policy =>
+                policy.Combine(access).AddRequirements(new TenantMemberRequirement()));
         });
 
         return services;

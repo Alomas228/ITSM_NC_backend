@@ -14,4 +14,9 @@ public sealed class KeycloakOptions
 
     [Required(ErrorMessage = "Не задан клиент ролей Keycloak:ClientId.")]
     public string ClientId { get; set; } = string.Empty;
+
+    // Включается после проверки прав редактирования атрибута тенанта в Keycloak.
+    public bool TenantClaimsEnabled { get; set; }
+
+    public bool SaasTenantAdministrationEnabled { get; set; }
 }
