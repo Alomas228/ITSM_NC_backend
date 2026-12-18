@@ -129,15 +129,92 @@ public sealed class KeycloakAdministrationClient(
 
         internal async Task AddSupervisorAsync(Guid id, CancellationToken cancellationToken)
         {
+            var role = await ReadAssignableRoleAsync(ApplicationRoles.Supervisor, cancellationToken);
+            await AddRoleAsync(id, role, cancellationToken);
+        }
+
+        private async Task<RoleRepresentation> ReadAssignableRoleAsync(string roleName, CancellationToken cancellationToken)
+        {
             using var roleResponse = await SendAsync(HttpMethod.Get,
-                $"clients/{clientId:D}/roles/{ApplicationRoles.Supervisor}", cancellationToken);
+                $"clients/{clientId:D}/roles/{roleName}", cancellationToken);
             var role = await ReadAsync<RoleRepresentation>(roleResponse, cancellationToken);
             if (role.Id == Guid.Empty || role.ContainerId != clientId || !role.ClientRole || role.Composite
-                || role.Name != ApplicationRoles.Supervisor)
+                || role.Name != roleName)
             {
-                throw new HttpRequestException("Keycloak вернул неподходящую роль руководителя.");
+                throw new HttpRequestException("Keycloak вернул неподходящую роль приложения.");
             }
 
+            return role;
+        }
+
+        internal async Task<Guid?> CreatePortalUserAsync(Guid tenantId, string userName, string email,
+            string firstName, string lastName, CancellationToken cancellationToken)
+        {
+            var role = await ReadAssignableRoleAsync(ApplicationRoles.PortalUser, cancellationToken);
+            using var creation = await SendAsync(HttpMethod.Post, "users", cancellationToken, JsonContent.Create(new
+            {
+                username = userName,
+                email,
+                firstName,
+                lastName,
+                enabled = false,
+                emailVerified = false,
+                requiredActions = new[] { "VERIFY_EMAIL", "UPDATE_PASSWORD" },
+                attributes = new Dictionary<string, string[]> { [ApplicationAccess.TenantIdClaim] = [tenantId.ToString("D")] }
+            }));
+
+            if (creation.StatusCode == HttpStatusCode.Conflict)
+                return null;
+
+            creation.EnsureSuccessStatusCode();
+            if (creation.StatusCode != HttpStatusCode.Created
+                || creation.Headers.Location is not { } location
+                || !TryReadCreatedUserId(location, out var userId))
+            {
+                throw new HttpRequestException("Keycloak не подтвердил ID созданного пользователя.");
+            }
+
+            var account = await FindAccountAsync(userId, cancellationToken);
+            if (account is not { Enabled: false } || account.TenantId != tenantId)
+                throw new HttpRequestException("Keycloak не подтвердил состояние новой учётной записи.");
+
+            var roles = await ReadRolesAsync(userId, cancellationToken);
+            if (roles.Any(name => name != ApplicationRoles.PortalUser))
+                throw new HttpRequestException("Новая учётная запись получила непредусмотренные роли клиента.");
+
+            if (!roles.Contains(ApplicationRoles.PortalUser))
+            {
+                await AddRoleAsync(userId, role, cancellationToken);
+                roles = await ReadRolesAsync(userId, cancellationToken);
+            }
+
+            if (!roles.SetEquals([ApplicationRoles.PortalUser]))
+                throw new HttpRequestException("Keycloak не подтвердил единственную роль пользователя портала.");
+
+            using var activation = await SendAsync(HttpMethod.Put, $"users/{userId:D}",
+                cancellationToken, JsonContent.Create(new { enabled = true }));
+            activation.EnsureSuccessStatusCode();
+            if (activation.StatusCode != HttpStatusCode.NoContent)
+                throw new HttpRequestException("Keycloak не подтвердил включение пользователя.");
+
+            return userId;
+        }
+
+        private bool TryReadCreatedUserId(Uri location, out Guid userId)
+        {
+            userId = Guid.Empty;
+            var address = new Uri(root, location);
+            var expected = new Uri(root, "users/");
+            // Location используется только для извлечения идентификатора. Запросы идут на настроенный адрес.
+            return address.GetLeftPart(UriPartial.Authority) == expected.GetLeftPart(UriPartial.Authority)
+                && address.AbsolutePath.StartsWith(expected.AbsolutePath, StringComparison.Ordinal)
+                && address.Query.Length == 0 && address.Fragment.Length == 0
+                && Guid.TryParseExact(address.AbsolutePath[expected.AbsolutePath.Length..], "D", out userId)
+                && userId != Guid.Empty;
+        }
+
+        private async Task AddRoleAsync(Guid id, RoleRepresentation role, CancellationToken cancellationToken)
+        {
             using var response = await SendAsync(HttpMethod.Post, RoleMappings(id), cancellationToken, JsonContent.Create(new[] { role }));
             response.EnsureSuccessStatusCode();
             if (response.StatusCode != HttpStatusCode.NoContent)

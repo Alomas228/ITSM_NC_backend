@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations;
 using System.Security.Claims;
 using System.Text.Json;
 using ItsmNc.Api.Authentication;
@@ -42,12 +43,7 @@ public sealed partial class TenantUsersController(
         try
         {
             var session = await administration.OpenAsync(cancellationToken);
-            var actor = await session.FindAccountAsync(actorId, cancellationToken);
-            if (actor is not { Enabled: true } || actor.TenantId != tenantId)
-                return Forbid();
-
-            var actorRoles = await session.ReadRolesAsync(actorId, cancellationToken);
-            if (!actorRoles.Contains(ApplicationRoles.Administrator) || actorRoles.Contains(ApplicationRoles.TenantAdministrator))
+            if (!await IsCurrentTenantAdministrator(session, actorId, tenantId, cancellationToken))
                 return Forbid();
 
             var target = await session.FindAccountAsync(userId, cancellationToken);
@@ -70,13 +66,73 @@ public sealed partial class TenantUsersController(
 
             return NoContent();
         }
-        catch (Exception exception) when (exception is HttpRequestException or JsonException or NotSupportedException
-            || exception is OperationCanceledException && !cancellationToken.IsCancellationRequested)
+        catch (Exception exception) when (IsAdministrationFailure(exception, cancellationToken))
         {
             AdministrationFailed(logger, HttpContext.TraceIdentifier, exception.GetType().Name);
             return Problem(statusCode: StatusCodes.Status502BadGateway, title: "Не удалось подтвердить назначение роли в Keycloak.");
         }
     }
+
+    [HttpPost("portal")]
+    [ProducesResponseType<PortalUserCreated>(StatusCodes.Status201Created)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status502BadGateway)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status503ServiceUnavailable)]
+    public async Task<IActionResult> CreatePortalUser(Guid tenantId, CreatePortalUserRequest request,
+        CancellationToken cancellationToken)
+    {
+        var permitted = await authorization.AuthorizeAsync(User,
+            new RoleAssignmentTarget(tenantId, ApplicationRoles.PortalUser, null, false, false),
+            RoleAssignmentTarget.Policy);
+        if (!permitted.Succeeded || !Guid.TryParseExact(User.FindFirstValue("sub"), "D", out var actorId) || actorId == Guid.Empty)
+            return Forbid();
+
+        if (!options.Value.Enabled)
+            return Problem(statusCode: StatusCodes.Status503ServiceUnavailable, title: "Управление пользователями Keycloak выключено.");
+
+        try
+        {
+            var session = await administration.OpenAsync(cancellationToken);
+            if (!await IsCurrentTenantAdministrator(session, actorId, tenantId, cancellationToken))
+                return Forbid();
+
+            var id = await session.CreatePortalUserAsync(tenantId, request.UserName.Trim(), request.Email.Trim(),
+                request.FirstName.Trim(), request.LastName.Trim(), cancellationToken);
+
+            if (id is null)
+                return Problem(statusCode: StatusCodes.Status409Conflict, title: "Учётная запись с указанными данными уже существует.");
+
+            PortalUserCreatedLog(logger, actorId, id.Value, tenantId, HttpContext.TraceIdentifier);
+            return StatusCode(StatusCodes.Status201Created, new PortalUserCreated(id.Value, tenantId));
+        }
+        catch (Exception exception) when (IsAdministrationFailure(exception, cancellationToken))
+        {
+            AdministrationFailed(logger, HttpContext.TraceIdentifier, exception.GetType().Name);
+            return Problem(statusCode: StatusCodes.Status502BadGateway, title: "Не удалось подтвердить создание пользователя в Keycloak.");
+        }
+    }
+
+    private static async Task<bool> IsCurrentTenantAdministrator(KeycloakAdministrationClient.Session session,
+        Guid actorId, Guid tenantId, CancellationToken cancellationToken)
+    {
+        var actor = await session.FindAccountAsync(actorId, cancellationToken);
+        if (actor is not { Enabled: true } || actor.TenantId != tenantId)
+            return false;
+
+        var roles = await session.ReadRolesAsync(actorId, cancellationToken);
+        return roles.Contains(ApplicationRoles.Administrator) && !roles.Contains(ApplicationRoles.TenantAdministrator);
+    }
+
+    private static bool IsAdministrationFailure(Exception exception, CancellationToken cancellationToken) =>
+        exception is HttpRequestException or JsonException or NotSupportedException
+            || exception is OperationCanceledException && !cancellationToken.IsCancellationRequested;
+
+    [LoggerMessage(EventId = 4112, Level = LogLevel.Information,
+        Message = "Администратор {ActorId} создал пользователя портала {UserId} в тенанте {TenantId} ({TraceId}).")]
+    private static partial void PortalUserCreatedLog(ILogger logger, Guid actorId, Guid userId, Guid tenantId, string traceId);
 
     [LoggerMessage(EventId = 4110, Level = LogLevel.Information,
         Message = "Администратор {ActorId} назначил руководителя {UserId} в тенанте {TenantId} ({TraceId}).")]
@@ -86,3 +142,11 @@ public sealed partial class TenantUsersController(
         Message = "Ошибка административного запроса к Keycloak ({TraceId}). Категория: {ErrorCategory}.")]
     private static partial void AdministrationFailed(ILogger logger, string traceId, string errorCategory);
 }
+
+public sealed record CreatePortalUserRequest(
+    [Required, StringLength(100)] string UserName,
+    [Required, EmailAddress, StringLength(254)] string Email,
+    [Required, StringLength(100)] string FirstName,
+    [Required, StringLength(100)] string LastName);
+
+public sealed record PortalUserCreated(Guid UserId, Guid TenantId);

@@ -98,6 +98,42 @@ public sealed class TenantUserManagementTests
         Assert.AreEqual(0, remote.Calls);
     }
 
+    [TestMethod]
+    [DataRow("portal", HttpStatusCode.Created, 1, 1, 1)]
+    [DataRow("portal-conflict", HttpStatusCode.Conflict, 1, 0, 0)]
+    [DataRow("portal-failed-role", HttpStatusCode.BadGateway, 1, 0, 0)]
+    [DataRow("portal-default-admin", HttpStatusCode.BadGateway, 1, 0, 0)]
+    [DataRow("portal-wrong-location", HttpStatusCode.BadGateway, 1, 0, 0)]
+    [DataRow("portal-stale-admin", HttpStatusCode.Forbidden, 0, 0, 0)]
+    public async Task PortalAccountActivationRequiresConfirmedRole(string scenario, HttpStatusCode expected,
+        int creations, int writes, int activations)
+    {
+        using var remote = new AdminApi(scenario);
+        using var factory = new KeycloakApiFactory();
+        using var host = Configure(factory, remote);
+        using var client = Create(host);
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"/api/tenants/{Tenant}/users/portal")
+        {
+            Content = JsonContent.Create(new
+            {
+                userName = "portal-test", email = "portal@example.invalid", firstName = "Тест",
+                lastName = "Портал", role = "Administrator", tenantId = OtherTenant
+            })
+        };
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ActorToken(factory));
+        using var response = await client.SendAsync(request);
+        Assert.AreEqual(expected, response.StatusCode);
+        Assert.AreEqual(creations, remote.Creations);
+        Assert.AreEqual(writes, remote.Writes);
+        Assert.AreEqual(activations, remote.Activations);
+        if (expected == HttpStatusCode.Created)
+        {
+            var result = await response.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.AreEqual(Engineer, result.GetProperty("userId").GetString());
+            Assert.AreEqual(Tenant, result.GetProperty("tenantId").GetString());
+        }
+    }
+
     private static string ActorToken(KeycloakApiFactory factory) =>
         factory.Token(roles: [ApplicationRoles.Administrator], tenantIds: [Tenant], subject: Actor);
 
@@ -132,6 +168,8 @@ public sealed class TenantUserManagementTests
     {
         public int Calls { get; private set; }
         public int Writes { get; private set; }
+        public int Creations { get; private set; }
+        public int Activations { get; private set; }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -152,15 +190,47 @@ public sealed class TenantUserManagementTests
 
             Assert.AreEqual("fake-service-token", request.Headers.Authorization?.Parameter);
             var targetMappings = $"{AdminRoot}/users/{Engineer}/role-mappings/clients/{Client}";
+            if (request.Method == HttpMethod.Post && path == $"{AdminRoot}/users")
+            {
+                Creations++;
+                using var body = await JsonDocument.ParseAsync(await request.Content!.ReadAsStreamAsync(cancellationToken),
+                    cancellationToken: cancellationToken);
+                var user = body.RootElement;
+                Assert.IsFalse(user.GetProperty("enabled").GetBoolean());
+                Assert.IsFalse(user.TryGetProperty("credentials", out _));
+                Assert.AreEqual(Tenant, user.GetProperty("attributes").GetProperty("itsm_nc_tenant_id")[0].GetString());
+                Assert.AreEqual("portal-test", user.GetProperty("username").GetString());
+                if (scenario == "portal-conflict")
+                    return new HttpResponseMessage(HttpStatusCode.Conflict);
+
+                var created = new HttpResponseMessage(HttpStatusCode.Created);
+                created.Headers.Location = scenario == "portal-wrong-location"
+                    ? new Uri($"https://wrong.example{AdminRoot}/users/{Engineer}")
+                    : new Uri($"{AdminRoot}/users/{Engineer}", UriKind.Relative);
+                return created;
+            }
+
+            if (request.Method == HttpMethod.Put)
+            {
+                Assert.AreEqual($"{AdminRoot}/users/{Engineer}", path);
+                Assert.AreEqual(1, Writes);
+                using var body = await JsonDocument.ParseAsync(await request.Content!.ReadAsStreamAsync(cancellationToken),
+                    cancellationToken: cancellationToken);
+                Assert.IsTrue(body.RootElement.GetProperty("enabled").GetBoolean());
+                Activations++;
+                return new HttpResponseMessage(HttpStatusCode.NoContent);
+            }
+
             if (request.Method == HttpMethod.Post)
             {
                 Assert.AreEqual(targetMappings, path);
                 using var body = await JsonDocument.ParseAsync(await request.Content!.ReadAsStreamAsync(cancellationToken),
                     cancellationToken: cancellationToken);
                 var posted = body.RootElement.EnumerateArray().Single();
-                Assert.AreEqual(ApplicationRoles.Supervisor, posted.GetProperty("name").GetString());
+                Assert.AreEqual(scenario.StartsWith("portal") ? ApplicationRoles.PortalUser : ApplicationRoles.Supervisor,
+                    posted.GetProperty("name").GetString());
                 Assert.AreEqual(Role, posted.GetProperty("id").GetString());
-                if (scenario == "upstream-rejected")
+                if (scenario is "upstream-rejected" or "portal-failed-role")
                     return new HttpResponseMessage(HttpStatusCode.Forbidden);
                 Writes++;
                 return new HttpResponseMessage(HttpStatusCode.NoContent);
@@ -172,14 +242,19 @@ public sealed class TenantUserManagementTests
                     { id = Client, clientId = scenario == "wrong-client" ? "service-desk" : "student-service" }),
                 $"{AdminRoot}/users/{Actor}" => Account(Actor, true, scenario == "stale-actor-tenant" ? [OtherTenant] : [Tenant]),
                 $"{AdminRoot}/users/{Engineer}" when scenario == "missing" => new HttpResponseMessage(HttpStatusCode.NotFound),
+                $"{AdminRoot}/users/{Engineer}" when scenario.StartsWith("portal") => Account(Engineer, false, [Tenant]),
                 $"{AdminRoot}/users/{Engineer}" => Account(Engineer, scenario != "disabled",
                     scenario == "foreign" ? [OtherTenant] : scenario == "invalid-tenant" ? [Tenant, OtherTenant] : [Tenant]),
                 $"{AdminRoot}/users/{Actor}/role-mappings/clients/{Client}/composite" =>
-                    Json(new[] { ClientRole(scenario == "stale-actor-role" ? ApplicationRoles.PortalUser : ApplicationRoles.Administrator) }),
+                    Json(new[] { ClientRole(scenario is "stale-actor-role" or "portal-stale-admin" ? ApplicationRoles.PortalUser : ApplicationRoles.Administrator) }),
+                var mapping when mapping == targetMappings + "/composite" && scenario.StartsWith("portal") =>
+                    Json(scenario == "portal-default-admin" ? new[] { ClientRole(ApplicationRoles.Administrator) }
+                        : Writes > 0 ? new[] { ClientRole(ApplicationRoles.PortalUser) } : Array.Empty<object>()),
                 var mapping when mapping == targetMappings + "/composite" =>
                     Json(Writes > 0
                         ? new[] { ClientRole(ApplicationRoles.SupportEngineer), ClientRole(ApplicationRoles.Supervisor) }
                         : new[] { ClientRole(scenario == "non-engineer" ? ApplicationRoles.PortalUser : ApplicationRoles.SupportEngineer) }),
+                $"{AdminRoot}/clients/{Client}/roles/PortalUser" => Json(ClientRole(ApplicationRoles.PortalUser)),
                 $"{AdminRoot}/clients/{Client}/roles/Supervisor" =>
                     Json(ClientRole(ApplicationRoles.Supervisor, scenario == "composite-role")),
                 _ => throw new InvalidOperationException("Неожиданный маршрут административного API Keycloak.")
