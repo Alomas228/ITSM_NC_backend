@@ -60,6 +60,7 @@ public static class KeycloakAuthenticationExtensions
             });
 
         services.AddSingleton<IAuthorizationHandler, TenantMemberAuthorization>();
+        services.AddSingleton<IAuthorizationHandler, RoleAssignmentAuthorization>();
         services.AddAuthorization(options =>
         {
             // Для доступа нужна хотя бы одна роль именно клиента нашего приложения.
@@ -71,6 +72,8 @@ public static class KeycloakAuthenticationExtensions
             options.FallbackPolicy = access;
             options.AddPolicy(TenantMemberRequirement.Policy, policy =>
                 policy.Combine(access).AddRequirements(new TenantMemberRequirement()));
+            options.AddPolicy(RoleAssignmentTarget.Policy, policy =>
+                policy.Combine(access).AddRequirements(new RoleAssignmentRequirement()));
         });
 
         return services;
