@@ -5,6 +5,7 @@ using ItsmNc.Api.Authentication;
 using ItsmNc.Api.Models;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.Options;
 
 namespace ItsmNc.Api.Controllers;
@@ -114,6 +115,58 @@ public sealed partial class TenantUsersController(
             return Problem(statusCode: StatusCodes.Status502BadGateway, title: "Не удалось подтвердить создание пользователя в Keycloak.");
         }
     }
+
+    [HttpPost("{userId:guid}/portal-invitation")]
+    [EnableRateLimiting("PortalInvitation")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
+    [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status502BadGateway)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status503ServiceUnavailable)]
+    public async Task<IActionResult> SendPortalInvitation(Guid tenantId, Guid userId,
+        CancellationToken cancellationToken)
+    {
+        var access = ApplicationAccess.From(User, keycloak.Value);
+        if (access.TenantId != tenantId || !access.Roles.Contains(ApplicationRoles.Administrator, StringComparer.Ordinal)
+            || !Guid.TryParseExact(User.FindFirstValue("sub"), "D", out var actorId) || actorId == Guid.Empty || actorId == userId)
+            return Forbid();
+
+        if (!options.Value.Enabled)
+            return Problem(statusCode: StatusCodes.Status503ServiceUnavailable, title: "Управление пользователями Keycloak выключено.");
+
+        try
+        {
+            var session = await administration.OpenAsync(cancellationToken);
+            if (!await IsCurrentTenantAdministrator(session, actorId, tenantId, cancellationToken))
+                return Forbid();
+
+            var target = await session.FindAccountAsync(userId, cancellationToken);
+            if (target is not { Enabled: true } || target.TenantId != tenantId)
+                return NotFound();
+
+            var roles = await session.ReadRolesAsync(userId, cancellationToken);
+            if (!roles.SetEquals([ApplicationRoles.PortalUser]))
+                return Forbid();
+
+            if (!await session.SendInitialPortalInvitationAsync(target, cancellationToken))
+                return Problem(statusCode: StatusCodes.Status409Conflict, title: "Учётная запись не ожидает первого входа.");
+
+            PortalInvitationSent(logger, actorId, userId, tenantId, HttpContext.TraceIdentifier);
+            return NoContent();
+        }
+        catch (Exception exception) when (IsAdministrationFailure(exception, cancellationToken))
+        {
+            AdministrationFailed(logger, HttpContext.TraceIdentifier, exception.GetType().Name);
+            return Problem(statusCode: StatusCodes.Status502BadGateway, title: "Keycloak не подтвердил отправку приглашения.");
+        }
+    }
+
+    [LoggerMessage(EventId = 4113, Level = LogLevel.Information,
+        Message = "Администратор {ActorId} отправил приглашение {UserId} в тенанте {TenantId} ({TraceId}).")]
+    private static partial void PortalInvitationSent(ILogger logger, Guid actorId, Guid userId, Guid tenantId, string traceId);
 
     private static async Task<bool> IsCurrentTenantAdministrator(KeycloakAdministrationClient.Session session,
         Guid actorId, Guid tenantId, CancellationToken cancellationToken)

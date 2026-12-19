@@ -86,10 +86,13 @@ public sealed class KeycloakAdministrationClient(
     }
 
     private sealed record ServiceToken([property: JsonPropertyName("access_token")] string? AccessToken);
+    private static readonly string[] PortalSetupActions = ["VERIFY_EMAIL", "UPDATE_PASSWORD"];
+
     private sealed record ClientRepresentation(Guid Id, string? ClientId);
     private sealed record RoleRepresentation(Guid Id, string? Name, bool ClientRole, bool Composite, Guid ContainerId);
 
-    internal sealed record Account(Guid Id, bool Enabled, Dictionary<string, string[]>? Attributes)
+    internal sealed record Account(Guid Id, bool Enabled, Dictionary<string, string[]>? Attributes,
+        string? Email, bool? EmailVerified, string[]? RequiredActions)
     {
         internal Guid? TenantId => Attributes?.GetValueOrDefault(ApplicationAccess.TenantIdClaim) is [var value]
             && Guid.TryParseExact(value, "D", out var id) && id != Guid.Empty ? id : null;
@@ -127,6 +130,28 @@ public sealed class KeycloakAdministrationClient(
                 .ToHashSet(StringComparer.Ordinal);
         }
 
+        internal async Task<bool> SendInitialPortalInvitationAsync(Account account, CancellationToken cancellationToken)
+        {
+            if (string.IsNullOrWhiteSpace(account.Email) || account.EmailVerified != false
+                || account.RequiredActions is null || !PortalSetupActions.All(account.RequiredActions.Contains))
+                return false;
+
+            using var credentialsResponse = await SendAsync(HttpMethod.Get,
+                $"users/{account.Id:D}/credentials", cancellationToken);
+            var credentials = await ReadAsync<System.Text.Json.JsonElement[]>(credentialsResponse, cancellationToken);
+            if (credentials.Length != 0)
+                return false;
+
+            using var response = await SendAsync(HttpMethod.Put,
+                $"users/{account.Id:D}/execute-actions-email?lifespan=900", cancellationToken,
+                JsonContent.Create(PortalSetupActions));
+            response.EnsureSuccessStatusCode();
+            if (response.StatusCode != HttpStatusCode.NoContent)
+                throw new HttpRequestException("Keycloak не подтвердил отправку приглашения.");
+
+            return true;
+        }
+
         internal async Task AddSupervisorAsync(Guid id, CancellationToken cancellationToken)
         {
             var role = await ReadAssignableRoleAsync(ApplicationRoles.Supervisor, cancellationToken);
@@ -159,7 +184,7 @@ public sealed class KeycloakAdministrationClient(
                 lastName,
                 enabled = false,
                 emailVerified = false,
-                requiredActions = new[] { "VERIFY_EMAIL", "UPDATE_PASSWORD" },
+                requiredActions = PortalSetupActions,
                 attributes = new Dictionary<string, string[]> { [ApplicationAccess.TenantIdClaim] = [tenantId.ToString("D")] }
             }));
 

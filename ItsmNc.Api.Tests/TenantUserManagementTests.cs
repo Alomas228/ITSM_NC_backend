@@ -134,6 +134,57 @@ public sealed class TenantUserManagementTests
         }
     }
 
+    [TestMethod]
+    [DataRow("invite-new", HttpStatusCode.NoContent)]
+    [DataRow("invite-foreign", HttpStatusCode.NotFound)]
+    [DataRow("invite-verified", HttpStatusCode.Conflict)]
+    [DataRow("invite-no-actions", HttpStatusCode.Conflict)]
+    [DataRow("invite-credentials", HttpStatusCode.Conflict)]
+    [DataRow("invite-engineer", HttpStatusCode.Forbidden)]
+    [DataRow("invite-smtp-failed", HttpStatusCode.BadGateway)]
+    public async Task InvitesOnlyPortalAccountsWaitingForInitialSetup(string scenario, HttpStatusCode expected)
+    {
+        using var remote = new AdminApi(scenario);
+        using var factory = new KeycloakApiFactory();
+        using var host = Configure(factory, remote);
+        using var client = Create(host);
+
+        using var response = await Invite(client, ActorToken(factory));
+        Assert.AreEqual(expected, response.StatusCode);
+        Assert.AreEqual(scenario is "invite-new" or "invite-smtp-failed" ? 1 : 0, remote.InvitationRequests);
+        Assert.AreEqual(0, remote.Writes);
+    }
+
+    [TestMethod]
+    public async Task CapsInvitationRequestsPerAdministrator()
+    {
+        using var remote = new AdminApi("invite-new");
+        using var factory = new KeycloakApiFactory();
+        using var host = Configure(factory, remote);
+        using var client = Create(host);
+
+        var token = ActorToken(factory);
+        for (var i = 0; i < 5; i++)
+        {
+            using var response = await Invite(client, token);
+            Assert.AreEqual(HttpStatusCode.NoContent, response.StatusCode);
+        }
+
+        using var limited = await Invite(client, token);
+        Assert.AreEqual(HttpStatusCode.TooManyRequests, limited.StatusCode);
+        Assert.AreEqual(5, remote.InvitationRequests);
+    }
+
+    private static async Task<HttpResponseMessage> Invite(HttpClient client, string token)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"/api/tenants/{Tenant}/users/{Engineer}/portal-invitation")
+        {
+            Content = JsonContent.Create(new { email = "other@example.invalid", password = "unused-test-value" })
+        };
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        return await client.SendAsync(request);
+    }
+
     private static string ActorToken(KeycloakApiFactory factory) =>
         factory.Token(roles: [ApplicationRoles.Administrator], tenantIds: [Tenant], subject: Actor);
 
@@ -170,6 +221,7 @@ public sealed class TenantUserManagementTests
         public int Writes { get; private set; }
         public int Creations { get; private set; }
         public int Activations { get; private set; }
+        public int InvitationRequests { get; private set; }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -210,6 +262,19 @@ public sealed class TenantUserManagementTests
                 return created;
             }
 
+            if (request.Method == HttpMethod.Put && path == $"{AdminRoot}/users/{Engineer}/execute-actions-email")
+            {
+                InvitationRequests++;
+                Assert.AreEqual("?lifespan=900", uri.Query);
+                using var body = await JsonDocument.ParseAsync(await request.Content!.ReadAsStreamAsync(cancellationToken),
+                    cancellationToken: cancellationToken);
+                CollectionAssert.AreEquivalent(new[] { "VERIFY_EMAIL", "UPDATE_PASSWORD" },
+                    body.RootElement.EnumerateArray().Select(value => value.GetString()).ToArray());
+                return new HttpResponseMessage(scenario == "invite-smtp-failed"
+                    ? HttpStatusCode.BadRequest
+                    : HttpStatusCode.NoContent);
+            }
+
             if (request.Method == HttpMethod.Put)
             {
                 Assert.AreEqual($"{AdminRoot}/users/{Engineer}", path);
@@ -242,11 +307,22 @@ public sealed class TenantUserManagementTests
                     { id = Client, clientId = scenario == "wrong-client" ? "service-desk" : "student-service" }),
                 $"{AdminRoot}/users/{Actor}" => Account(Actor, true, scenario == "stale-actor-tenant" ? [OtherTenant] : [Tenant]),
                 $"{AdminRoot}/users/{Engineer}" when scenario == "missing" => new HttpResponseMessage(HttpStatusCode.NotFound),
+                $"{AdminRoot}/users/{Engineer}" when scenario.StartsWith("invite") => Json(new
+                {
+                    id = Engineer, enabled = true, email = "portal@example.invalid",
+                    emailVerified = scenario == "invite-verified",
+                    requiredActions = scenario == "invite-no-actions" ? Array.Empty<string>() : new[] { "VERIFY_EMAIL", "UPDATE_PASSWORD" },
+                    attributes = new Dictionary<string, string[]> { ["itsm_nc_tenant_id"] = [scenario == "invite-foreign" ? OtherTenant : Tenant] }
+                }),
+                $"{AdminRoot}/users/{Engineer}/credentials" => Json(scenario == "invite-credentials"
+                    ? new object[] { new { type = "password" } } : []),
                 $"{AdminRoot}/users/{Engineer}" when scenario.StartsWith("portal") => Account(Engineer, false, [Tenant]),
                 $"{AdminRoot}/users/{Engineer}" => Account(Engineer, scenario != "disabled",
                     scenario == "foreign" ? [OtherTenant] : scenario == "invalid-tenant" ? [Tenant, OtherTenant] : [Tenant]),
                 $"{AdminRoot}/users/{Actor}/role-mappings/clients/{Client}/composite" =>
                     Json(new[] { ClientRole(scenario is "stale-actor-role" or "portal-stale-admin" ? ApplicationRoles.PortalUser : ApplicationRoles.Administrator) }),
+                var mapping when mapping == targetMappings + "/composite" && scenario.StartsWith("invite") =>
+                    Json(new[] { ClientRole(scenario == "invite-engineer" ? ApplicationRoles.SupportEngineer : ApplicationRoles.PortalUser) }),
                 var mapping when mapping == targetMappings + "/composite" && scenario.StartsWith("portal") =>
                     Json(scenario == "portal-default-admin" ? new[] { ClientRole(ApplicationRoles.Administrator) }
                         : Writes > 0 ? new[] { ClientRole(ApplicationRoles.PortalUser) } : Array.Empty<object>()),

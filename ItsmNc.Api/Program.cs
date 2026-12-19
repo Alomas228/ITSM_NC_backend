@@ -1,4 +1,6 @@
+using System.Threading.RateLimiting;
 using ItsmNc.Api.Authentication;
+using Microsoft.AspNetCore.RateLimiting;
 using ItsmNc.Api.Data;
 using ItsmNc.Api.Models;
 using Microsoft.AspNetCore.Identity;
@@ -32,6 +34,17 @@ builder.Services.AddIdentityCore<ApplicationUser>()
 
 builder.Services.AddKeycloakAuthentication(builder.Configuration);
 KeycloakAdministrationClient.AddKeycloakAdministration(builder.Services, builder.Configuration);
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.AddPolicy("PortalInvitation", context => RateLimitPartition.GetFixedWindowLimiter(
+        context.User.FindFirst("sub")?.Value ?? string.Empty,
+        _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = 5,
+            Window = TimeSpan.FromMinutes(1)
+        }));
+});
 
 var app = builder.Build();
 
@@ -61,6 +74,7 @@ if (!app.Configuration.GetValue<bool>("RENDER"))
     app.UseHttpsRedirection();
 app.UseAuthentication();
 app.UseAuthorization();
+app.UseRateLimiter();
 // Проверка запуска контейнера без токена и обращения к внешним системам.
 app.MapGet("/health", () => Results.Ok(new { status = "ok" }))
     .AllowAnonymous()
