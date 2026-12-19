@@ -82,7 +82,7 @@ public sealed partial class TenantUsersController(
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status502BadGateway)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status503ServiceUnavailable)]
-    public async Task<IActionResult> CreatePortalUser(Guid tenantId, CreatePortalUserRequest request,
+    public async Task<IActionResult> CreatePortalUser(Guid tenantId, CreateTenantUserRequest request,
         CancellationToken cancellationToken)
     {
         var permitted = await authorization.AuthorizeAsync(User,
@@ -196,7 +196,7 @@ public sealed partial class TenantUsersController(
     private static partial void AdministrationFailed(ILogger logger, string traceId, string errorCategory);
 }
 
-public sealed record CreatePortalUserRequest(
+public sealed record CreateTenantUserRequest(
     [Required, StringLength(100)] string UserName,
     [Required, EmailAddress, StringLength(254)] string Email,
     [Required, StringLength(100)] string FirstName,

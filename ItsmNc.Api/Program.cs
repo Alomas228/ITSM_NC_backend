@@ -32,6 +32,7 @@ builder.Services.AddIdentityCore<ApplicationUser>()
     .AddRoles<IdentityRole<Guid>>()
     .AddEntityFrameworkStores<ApplicationDbContext>();
 
+builder.Services.AddScoped<ITenantBootstrapStore, TenantBootstrapStore>();
 builder.Services.AddKeycloakAuthentication(builder.Configuration);
 KeycloakAdministrationClient.AddKeycloakAdministration(builder.Services, builder.Configuration);
 builder.Services.AddRateLimiter(options =>

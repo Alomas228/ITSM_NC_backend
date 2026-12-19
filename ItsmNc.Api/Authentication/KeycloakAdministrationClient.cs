@@ -172,10 +172,18 @@ public sealed class KeycloakAdministrationClient(
             return role;
         }
 
-        internal async Task<Guid?> CreatePortalUserAsync(Guid tenantId, string userName, string email,
+        internal Task<Guid?> CreatePortalUserAsync(Guid tenantId, string userName, string email,
+            string firstName, string lastName, CancellationToken cancellationToken) =>
+            CreateTenantUserAsync(tenantId, ApplicationRoles.PortalUser, userName, email, firstName, lastName, cancellationToken);
+
+        internal Task<Guid?> CreateFirstAdministratorAsync(Guid tenantId, string userName, string email,
+            string firstName, string lastName, CancellationToken cancellationToken) =>
+            CreateTenantUserAsync(tenantId, ApplicationRoles.Administrator, userName, email, firstName, lastName, cancellationToken);
+
+        private async Task<Guid?> CreateTenantUserAsync(Guid tenantId, string roleName, string userName, string email,
             string firstName, string lastName, CancellationToken cancellationToken)
         {
-            var role = await ReadAssignableRoleAsync(ApplicationRoles.PortalUser, cancellationToken);
+            var role = await ReadAssignableRoleAsync(roleName, cancellationToken);
             using var creation = await SendAsync(HttpMethod.Post, "users", cancellationToken, JsonContent.Create(new
             {
                 username = userName,
@@ -204,17 +212,17 @@ public sealed class KeycloakAdministrationClient(
                 throw new HttpRequestException("Keycloak не подтвердил состояние новой учётной записи.");
 
             var roles = await ReadRolesAsync(userId, cancellationToken);
-            if (roles.Any(name => name != ApplicationRoles.PortalUser))
+            if (roles.Any(name => name != roleName))
                 throw new HttpRequestException("Новая учётная запись получила непредусмотренные роли клиента.");
 
-            if (!roles.Contains(ApplicationRoles.PortalUser))
+            if (!roles.Contains(roleName))
             {
                 await AddRoleAsync(userId, role, cancellationToken);
                 roles = await ReadRolesAsync(userId, cancellationToken);
             }
 
-            if (!roles.SetEquals([ApplicationRoles.PortalUser]))
-                throw new HttpRequestException("Keycloak не подтвердил единственную роль пользователя портала.");
+            if (!roles.SetEquals([roleName]))
+                throw new HttpRequestException("Keycloak не подтвердил единственную запрошенную роль пользователя.");
 
             using var activation = await SendAsync(HttpMethod.Put, $"users/{userId:D}",
                 cancellationToken, JsonContent.Create(new { enabled = true }));
